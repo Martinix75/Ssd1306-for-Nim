@@ -1,22 +1,51 @@
 #[
-Driver for display type ssd1306 write in Nim.
-The MIT License (MIT)
-Copyright (c) 2022 Martin Andrea (Martinix75)
-testet with Nim 1.6.6
+  ssd1306.nim - Driver for SSD1306 OLED displays (I2C), written in Nim
+  ---------------------------------------------------------------------
+  Description : Driver for monochrome OLED displays with the SSD1306 controller
+                (128x64, 128x32, 64x48 ...) connected via I2C. Drawing is done
+                in RAM by frameBuffer.nim; show() sends the buffer to the display.
+  Target      : Raspberry Pi Pico / Pico 2 (RP2040, RP2350)
+  Depends     : picostdlib >= 0.4.0 (https://github.com/Martinix75/picostdlib),
+                frameBuffer.nim, font5x8.nim, images.nim
+  Bus         : I2C (address 0x3C, or 0x3D on some modules), up to 400 kHz
+  Datasheet   : https://cdn-shop.adafruit.com/datasheets/SSD1306.pdf
+  Version     : 1.0.0
+  Tested      : RP2040 + SSD1306 128x64 (I2C), Nim 2.2.x, picostdlib 0.4.x
+  Author      : Martin Andrea (Martinix75)
+  Repository  : https://github.com/Martinix75/Raspberry_Pico/tree/main/Libs/ssd1306
 
-author Andrea Martin (Martinix75)
-https://github.com/Martinix75/Raspberry_Pico/tree/main/Libs/ssd1306
+  The MIT License (MIT)
+  Copyright (c) 2022-2026 Martin Andrea (Martinix75)
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
 ]#
 
-## Driver for display type ssd1306 write in Nim.
-## This module offers you basic methods to simply manage the ssd1306 display
+## Driver for SSD1306 OLED displays (I2C).
+##
+## All drawing procedures work in RAM: nothing appears on the display until `show()`.
 
-import picostdlib/[stdio, gpio, time, i2c]
+import picostdlib/hardware/i2c
 import frameBuffer
 export frameBuffer
 
-const 
-  ssd1306Ver* = "0.9.0" #cambionomi/addatamento nuovo frameBuffer
+const
+  ssd1306Ver* = "1.0.0"
   setContrast = 0x81
   setEntireOn = 0xA4
   setNormInv = 0xA6
@@ -35,202 +64,212 @@ const
   setVcomDesel = 0xDB
   setChargePump = 0x8D
 
-type 
+type
   SSD1306I2C* = ref object of FrameBuffer
-    i2c: I2cInst
+    i2c: ptr I2cInst
     lcdAdd: uint8
     pages: int
     externalVcc: bool
     temp: array[0..1, byte]
-    
-# ---------- INIZIO Prototipi Procedure Private ----------
+
+# ---------- Private procedures ----------
 proc initDisplay(self: SSD1306I2C)
-proc writeCmd(self: SSD1306I2C, cmd: uint8)
+proc writeCmd(self: SSD1306I2C; cmd: uint8)
+proc writeCmds(self: SSD1306I2C; cmds: openArray[int])
 proc writeData(self: SSD1306I2C)
-# ---------- FINE Prototipi Procedure Private -------------
-# ---------- INIZIO Prototipi Procedure Pubbliche ---------
-proc newSsd1306I2C*(i2c: I2CInst; lcdAdd: uint8; width, height: int; externalVcc=false): SSD1306I2C
+# ---------- Public procedures ----------
+proc newSsd1306I2C*(i2c: ptr I2cInst; lcdAdd: uint8; width, height: int; externalVcc=false; rotation=0): SSD1306I2C
 proc powerOff*(self: SSD1306I2C)
 proc powerOn*(self: SSD1306I2C)
-proc contrast*(self: SSD1306I2C, contrast: uint8)
-proc invert*(self: SSD1306I2C, invert: uint8)
+proc contrast*(self: SSD1306I2C; contrast: uint8)
+proc invert*(self: SSD1306I2C; invert: uint8)
 proc show*(self: SSD1306I2C)
 proc clear*(self: SSD1306I2C; color=0)
-proc rect*(self: SSD1306I2C; x ,y, width, height, color: int, fill=false)
-proc line*(self: SSD1306I2C, xStr, yStr, xEnd, yEnd, color: int)
+proc width*(self: SSD1306I2C): int
+proc height*(self: SSD1306I2C): int
+proc pixel*(self: SSD1306I2C; x, y, color: int)
+proc getPixel*(self: SSD1306I2C; x, y: int): int
+proc rect*(self: SSD1306I2C; x, y, width, height, color: int; fill=false)
+proc line*(self: SSD1306I2C; xStr, yStr, xEnd, yEnd, color: int)
 proc hline*(self: SSD1306I2C; x, y, width, color: int)
 proc vline*(self: SSD1306I2C; x, y, height, color: int)
-proc circle*(self: SSD1306I2C; xCenter, yCenter, radius, color: int)
-proc text*(self: SSD1306I2C; text: string; x, y, color: int; charType="std"; size=1, direct=true)
-proc loadChars*(self: SSD1306I2C; charType="std") #: tuple[sizeW, sizeH: int]
-proc loadImage*(self: SSD1306I2C; nameImg = "img1")
+proc circle*(self: SSD1306I2C; xCenter, yCenter, radius, color: int; fill=false)
+proc text*(self: SSD1306I2C; text: string; x, y, color: int; charType="std"; size=1; direct=true)
+proc text*(self: SSD1306I2C; text: string; x, y, color: int; font: FontData; size=1)
+proc loadChars*(self: SSD1306I2C; charType="std")
+proc loadImage*(self: SSD1306I2C; nameImg="img1")
 proc image*(self: SSD1306I2C; x, y, color: int; nameImg="img1"; direct=true)
-# ---------- FINE Prototipi Procedure Pubbliche -----------
+proc image*(self: SSD1306I2C; x, y, color: int; img: ImageDisplay)
 
-proc newSsd1306I2C*(i2c: I2CInst; lcdAdd: uint8; width, height: int; externalVcc=false): SSD1306I2C =
-  ## Display initiator
+# ======================= creation and low level =======================
+
+proc newSsd1306I2C*(i2c: ptr I2cInst; lcdAdd: uint8; width, height: int; externalVcc=false; rotation=0): SSD1306I2C =
+  ## Create and initialise the display (the I2C block must already be initialised).
   ##
-  runnableExamples:
-    newSsd1306I2C(i2c=i2c1, lcdAdd=0x3C, width=128, height=64)
-  ## **Parameters:**
-  ## - *i2c* = name of the block where the display connected (i2c0 or i2c1).
-  ## - *lcdAdd* = hardware address of the display.
-  ## - *width* = display width (see data scheet).
-  ## - *height* = display height (see data sheet).
+  ## - *i2c*: I2C block the display is connected to (`i2c0` or `i2c1`).
+  ## - *lcdAdd*: I2C address of the display (usually 0x3C, sometimes 0x3D).
+  ## - *width*, *height*: size in pixels (128x64, 128x32, 64x48 ...).
+  ## - *externalVcc*: true only if the panel is powered by an external VCC (default false).
+  ## - *rotation*: 0 = normal, 1 = 90°, 2 = 180°, 3 = 270° (can be changed later with `fbRotation`).
   let pagesInit = height div 8
   let nBytes = pagesInit*width+1
-  var bufInit = newSeqOfCap[uint8](nBytes) #usato uan sequanza fissa per calcolare la dimensione dell'array
-  bufInit.setLen(nBytes)
-  bufInit[0] = byte(0x40)
-  result = SSD1306I2C(i2c: i2c, lcdAdd: lcdAdd, fbBuff: bufInit, fbWidth: width, fbHeight: height, pages: pagesInit, 
-                      fbRotation: 0, fbStride: width)
+  var bufInit = newSeq[uint8](nBytes)
+  bufInit[0] = byte(0x40)  # I2C control byte: "the following bytes are display data"
+  result = SSD1306I2C(i2c: i2c, lcdAdd: lcdAdd, fbBuff: bufInit, fbWidth: width, fbHeight: height,
+                      pages: pagesInit, fbRotation: uint8(rotation and 0x03), fbStride: width,
+                      fbOffset: 1, externalVcc: externalVcc)
   result.initDisplay()
 
 proc initDisplay(self: SSD1306I2C) =
   self.loadCharsFb()
-  for cmd in [setDisp or 0x00, 
-              setMemAddr, 
-              0x00, 
-              setDispStartLine or 0x00, 
-              setSegRemap or 0x01, 
-              setMuxRatio,
-              int(self.fbHeight-1), 
-              setComOutDir or 0x08, setDispOffset, 
-              0x00, 
-              setComPinCfg, 
-              if self.fbWidth > 2*self.fbHeight: 0x02 else: 0x12, 
-              setDispClkDiv, 
-              0x80, 
-              setPrecharge,
-              if self.externalVcc == true: 0x22 else: 0xF1, 
-              setVcomDesel, 
-              0x30, 
-              setContrast, 
-              0xFF, 
-              setEntireOn, 
-              setNormInv,
-              setChargePump, 
-              if self.externalVcc == true: 0x10 else: 0x14, 
-              setDisp or 0x01]:
-    self.writeCmd(uint8(cmd))
-    #print($cmd)
+  self.writeCmds([setDisp or 0x00,          # display off
+                  setMemAddr, 0x00,         # horizontal addressing
+                  setDispStartLine or 0x00,
+                  setSegRemap or 0x01,      # column 127 mapped to SEG0
+                  setMuxRatio, self.fbHeight-1,
+                  setComOutDir or 0x08,     # scan from COM[N] to COM0
+                  setDispOffset, 0x00,
+                  setComPinCfg, (if self.fbWidth > 2*self.fbHeight: 0x02 else: 0x12),
+                  setDispClkDiv, 0x80,
+                  setPrecharge, (if self.externalVcc: 0x22 else: 0xF1),
+                  setVcomDesel, 0x30,
+                  setContrast, 0xFF,
+                  setEntireOn,              # output follows RAM content
+                  setNormInv,               # not inverted
+                  setChargePump, (if self.externalVcc: 0x10 else: 0x14),
+                  setDisp or 0x01])         # display on
   self.clear(0)
   self.show()
 
-proc writeCmd(self: SSD1306I2C, cmd: uint8) =
-  #print("Write Cmd..")
-  self.temp[0] = 0x80
+proc writeCmd(self: SSD1306I2C; cmd: uint8) =
+  self.temp[0] = 0x80  # control byte: one command
   self.temp[1] = cmd
-  #print("Tempo0: " & $(self.temp[0]))
-  #print("Tempo1: " & $(self.temp[1]))
-  let addrElement = self.temp[0].unsafeAddr
-  writeBlocking(self.i2c, self.lcdAdd, addrElement, csize_t(self.temp.len()*sizeof(self.temp[0])), true)
+  discard writeBlocking(self.i2c, self.lcdAdd.I2cAddress, self.temp[0].addr,
+                        csize_t(self.temp.len()), false)
+
+proc writeCmds(self: SSD1306I2C; cmds: openArray[int]) =
+  # several commands in one I2C transaction (control byte 0x00 = "all commands")
+  var buf: array[32, uint8]
+  assert cmds.len < buf.len, "writeCmds: too many commands"
+  buf[0] = 0x00
+  for i, cmd in cmds:
+    buf[i+1] = uint8(cmd and 0xFF)
+  discard writeBlocking(self.i2c, self.lcdAdd.I2cAddress, buf[0].addr, csize_t(cmds.len+1), false)
 
 proc writeData(self: SSD1306I2C) =
-  let addrElement2 = self.fbBuff[0].unsafeAddr
-  #print("El2: " & $(self.fbBuff))
-  writeBlocking(self.i2c, self.lcdAdd, addrElement2, csize_t(self.fbBuff.len()*sizeof(self.fbBuff[0])), true)
+  discard writeBlocking(self.i2c, self.lcdAdd.I2cAddress, self.fbBuff[0].addr,
+                        csize_t(self.fbBuff.len()), false)
+
+# ======================= display commands =======================
 
 proc powerOff*(self: SSD1306I2C) =
-  ## Turn off the display
-  ## da finire...
-  #print("off " & $(setDisp or 0x00))
+  ## Turn the display off (the RAM content is kept).
   self.writeCmd(uint8(setDisp or 0x00))
 
 proc powerOn*(self: SSD1306I2C) =
-  ## Turn on the display
-  ## da finire....
-  self.writeCmd((setDisp or 0x01))
+  ## Turn the display on again.
+  self.writeCmd(uint8(setDisp or 0x01))
 
-proc contrast*(self: SSD1306I2C, contrast: uint8) =
-  ## DA VEDERE QUESTA:::
-  self.writeCmd(setContrast)
-  self.writeCmd(contrast)
+proc contrast*(self: SSD1306I2C; contrast: uint8) =
+  ## Set the brightness: 0 (min) .. 255 (max).
+  self.writeCmds([setContrast, int(contrast)])
 
-proc invert*(self: SSD1306I2C, invert: uint8) = 
-  self.writeCmd(setNormInv or (invert and 1))
+proc invert*(self: SSD1306I2C; invert: uint8) =
+  ## 1 = inverted colours (done by the display, the buffer does not change), 0 = normal.
+  self.writeCmd(uint8(setNormInv or int(invert and 1)))
 
 proc show*(self: SSD1306I2C) =
-  ## shows what is written in memory by the procedures that trace 
-  ## forms or characters (otherwise they are not displayed).
-  ##
-  runnableExamples:
-    show()
-  #print("chiamata a show.. " & '\n')
-  var xZero: uint8 = 0
-  var xOne: uint8 = uint8(self.fbWidth-1)
-  if self.fbWidth == 64:
-    xZero = xZero+32
-    xOne = xOne+32
-  self.writeCmd(setColAddr)
-  #print("setColAddr: " & $setColAddr & '\n')
-  self.writeCmd(xZero)
-  self.writeCmd(xOne)
-  self.writeCmd(setPageAddr)
-  #print("setPageADD: " & $setPageAddr & '\n')
-  self.writeCmd(0)
-  self.writeCmd(uint8(self.pages-1))
-  #print("Page: " & $(self.pages-1) & '\n')
+  ## Send the buffer to the display: what has been drawn becomes visible.
+  var xZero = 0
+  var xOne = self.fbWidth-1
+  if self.fbWidth == 64:  # 64x48 panels start at column 32
+    xZero += 32
+    xOne += 32
+  self.writeCmds([setColAddr, xZero, xOne, setPageAddr, 0, self.pages-1])
   self.writeData()
-  #print( "no el: " & $len(self.fbBuff))
+
+# ======================= drawing (see frameBuffer.nim) =======================
 
 proc clear*(self: SSD1306I2C; color=0) =
-  self.clearFB(color)
+  ## Clear the buffer (color=0) or light it completely (color=1).
+  self.clearFb(color)
 
-proc rect*(self: SSD1306I2C; x ,y, width, height, color: int, fill=false) =
-  self.rectFb(x=x ,y=y, width=width, height=height, color=color, fill=fill)
-  
-proc line*(self: SSD1306I2C, xStr, yStr, xEnd, yEnd, color: int) =
+proc width*(self: SSD1306I2C): int =
+  ## Usable width in pixels (takes the rotation into account).
+  self.widthFb()
+
+proc height*(self: SSD1306I2C): int =
+  ## Usable height in pixels (takes the rotation into account).
+  self.heightFb()
+
+proc pixel*(self: SSD1306I2C; x, y, color: int) =
+  ## Light (color=1) or turn off (color=0) a single pixel.
+  self.pixelFb(x=x, y=y, color=color)
+
+proc getPixel*(self: SSD1306I2C; x, y: int): int =
+  ## Returns 1 (on), 0 (off) or -1 (outside the display).
+  self.getPixelFb(x=x, y=y)
+
+proc rect*(self: SSD1306I2C; x, y, width, height, color: int; fill=false) =
+  ## Rectangle with top-left corner (x, y); `fill=true` fills it.
+  self.rectFb(x=x, y=y, width=width, height=height, color=color, fill=fill)
+
+proc line*(self: SSD1306I2C; xStr, yStr, xEnd, yEnd, color: int) =
+  ## Line from (xStr, yStr) to (xEnd, yEnd), any direction.
   self.lineFb(xStr=xStr, yStr=yStr, xEnd=xEnd, yEnd=yEnd, color=color)
-  
-proc hline*(self: SSD1306I2C; x, y, width, color: int) =
-  self.hlineFb(x=x, y=y, width=width, color=color)
-  
-proc vline*(self: SSD1306I2C; x, y, height, color: int) =
-  self.vlineFb(x=x, y=y, height=height, color=color)
-  
-proc circle*(self: SSD1306I2C; xCenter, yCenter, radius, color: int) =
-  self.circleFb(xCenter=xCenter, yCenter=yCenter, radius=radius, color=color)
-  
-proc text*(self: SSD1306I2C; text: string; x, y, color: int; charType="std"; size=1, direct=true) =
-  self.textFb(text=text, x=x, y=y, color=color, charType=charType, size=size, direct=direct)
-  
-proc loadChars*(self: SSD1306I2C; charType="std") = #: tuple[sizeW, sizeH: int]
-  self.loadCharsFb(charType=charType)
-  
-proc loadImage*(self: SSD1306I2C; nameImg = "img1") =
-  self.loadImageFb(nameImg = nameImg)
-  
-proc image*(self: SSD1306I2C; x, y, color: int; nameImg="img1"; direct=true) =
-  self.imageFb(x=x, y=y, color=color, nameImg=nameImg, direct=direct)
-    
-when isMainModule:
-  import picostdlib/[stdio, gpio, time, i2c]
-  import random
-  stdioInitAll()
-  sleep(2000)
-  print("Partenza...")
-  setupI2c(blokk=i2c1,psda=2.Gpio, pscl=3.Gpio, freq=400_000)
-  let test = newSsd1306I2C(i2c=i2c1, lcdAdd=0x3C, width=128, height=64)
-  test.clear(0)
-  #test.rect( x=5 ,y=5, width=123, height=62, color=1, fill=false)
-  test.text("Driver for", 35 ,17, 1)
-  test.text("NIM", 55 ,30 ,1, charType="test")
-  test.text("Version:" & ssd1306Ver , 30 ,45 ,1, charType="test")
-  test.show()
-  sleep(2000)
-  test.clear(0)
-  randomize()
-  var index = 1
-  for _ in 1..500:
-    let l = randomInt(0,128) #valore ok = 94
-    let m = randomInt(0,64) #valore ok = 48
-    print($index & " Valorirnd: x= " & $l & "  Y= " & $m)
-    #test.screensaver()
-    test.image(x=l, y=m, color=1, nameImg="iom1")
-    test.show()
-    sleep(800)
-    test.clear(0)
-    test.show()
-    index.inc()
 
+proc hline*(self: SSD1306I2C; x, y, width, color: int) =
+  ## Horizontal line.
+  self.hlineFb(x=x, y=y, width=width, color=color)
+
+proc vline*(self: SSD1306I2C; x, y, height, color: int) =
+  ## Vertical line.
+  self.vlineFb(x=x, y=y, height=height, color=color)
+
+proc circle*(self: SSD1306I2C; xCenter, yCenter, radius, color: int; fill=false) =
+  ## Circle; `fill=true` fills it.
+  self.circleFb(xCenter=xCenter, yCenter=yCenter, radius=radius, color=color, fill=fill)
+
+proc text*(self: SSD1306I2C; text: string; x, y, color: int; charType="std"; size=1; direct=true) =
+  ## Print *text* with a font of the library ("std", "test"); `size` = integer zoom.
+  self.textFb(text=text, x=x, y=y, color=color, charType=charType, size=size, direct=direct)
+
+proc text*(self: SSD1306I2C; text: string; x, y, color: int; font: FontData; size=1) =
+  ## Print *text* with your own font, e.g. `d.text("Ciao", 0, 0, 1, font = myFont)`.
+  self.textFb(text=text, x=x, y=y, color=color, font=font, size=size)
+
+proc loadChars*(self: SSD1306I2C; charType="std") =
+  ## Load a font of the library by name.
+  self.loadCharsFb(charType=charType)
+
+proc loadImage*(self: SSD1306I2C; nameImg="img1") =
+  ## Load an image of the library by name.
+  self.loadImageFb(nameImg=nameImg)
+
+proc image*(self: SSD1306I2C; x, y, color: int; nameImg="img1"; direct=true) =
+  ## Draw an image of the library (images.nim) by name.
+  self.imageFb(x=x, y=y, color=color, nameImg=nameImg, direct=direct)
+
+proc image*(self: SSD1306I2C; x, y, color: int; img: ImageDisplay) =
+  ## Draw your own image, e.g. `d.image(10, 10, 1, img = heart)`.
+  self.imageFb(x=x, y=y, color=color, img=img)
+
+when isMainModule:
+  # Minimal demo: I2C1 on GP14 (SDA) / GP15 (SCL), display 128x64 at 0x3C.
+  # A complete test of every function is in test_ssd1306.nim.
+  import picostdlib
+  import picostdlib/hardware/gpio
+  import picostdlib/pico/[time, stdio]
+  stdioInitAll()
+  discard i2c1.init(400_000)
+  for pin in [Gpio(14), Gpio(15)]:
+    pin.setFunction(I2c)
+    pin.pullUp()
+  let d = newSsd1306I2C(i2c=i2c1, lcdAdd=0x3C, width=128, height=64)
+  d.rect(0, 0, d.width, d.height, 1)
+  d.text("SSD1306 driver", d.width div 2 - 41, 10, 1)
+  d.text("Nim " & ssd1306Ver, d.width div 2 - 26, 22, 1)
+  d.circle(d.width div 2, 46, 10, 1, fill=true)
+  d.show()
+  while true:
+    sleepMs(1000)
