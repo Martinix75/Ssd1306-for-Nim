@@ -1,371 +1,420 @@
 #[
-Framebuffer generic for display written in Nim.
-port from framebuffer.py (Damien P. George and Tony DiCola)
-The MIT License (MIT)
-Copyright (c) 2022 Martin Andrea (Martinix75)
-testet with Nim 1.6.6
+  frameBuffer.nim - Generic monochrome framebuffer for displays, written in Nim
+  ---------------------------------------------------------------------------
+  Description : Drawing in RAM for 1 bit-per-pixel displays organised in pages
+                (8 vertical pixels per byte, as SSD1306 / SH1106): pixels, lines,
+                rectangles, circles, text (5x8 fonts) and bitmap images, with
+                clipping and 4 rotations. The display driver only has to send
+                the buffer to the hardware.
+                Originally a port of framebuf.py (Damien P. George, Tony DiCola).
+  Target      : Raspberry Pi Pico / Pico 2 (RP2040, RP2350) - pure Nim, no hardware access
+  Depends     : font5x8.nim, images.nim
+  Version     : 1.0.0
+  Tested      : RP2040 + SSD1306 128x64 (I2C), Nim 2.2.x, picostdlib 0.4.x
+  Author      : Martin Andrea (Martinix75)
+  Repository  : https://github.com/Martinix75/Raspberry_Pico/tree/main/Libs/ssd1306
 
-author Andrea Martin (Martinix75)
-https://github.com/Martinix75/Raspberry_Pico/tree/main/Libs/ssd1306
+  The MIT License (MIT)
+  Copyright (c) 2022-2026 Martin Andrea (Martinix75)
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
 ]#
 
-## Module for writing on the buffer characters, geometric shapes and drawings.
+## Generic monochrome framebuffer: draws characters, geometric shapes and images
+## into a byte buffer organised in pages (bit 0 of each byte = top pixel).
+##
+## Coordinates are *logical*: they take `fbRotation` into account
+## (0 = normal, 1 = 90°, 2 = 180°, 3 = 270°). Everything outside the display is clipped.
 
-import picostdlib/[stdio, gpio, time, i2c] #solo in test
-import std/[options]
-from strutils import split
 import font5x8
 import images
+export font5x8, images
 
-const frameBufferVer* = "0.9.0" #cambio nomi per compatttibilità
-stdioInitAll()
-type 
+const frameBufferVer* = "1.0.0"
+
+type
   Framebuffer* = ref object of RootObj
-    fbWidth*, fbHeight*, fbStride*: int #per ora metto tutti i membi acessibili(pubblici poi vediamo s eprivatizzare)
-    xSizeFont*, ySizeFont*: int
-    xSizeImg*, ySizeImg*: int #memorizza la grandezza dell'immagine.
-    fbRotation*: uint8
-    fbBuff*: seq[byte]
-    fbFont*: array[0..95, array[0..4, byte]]
-    #fbImg*: array[0..15, uint] #vediamo se ba bene!!!! usare uint no byte senno niente numeri >255!!!
-    fbImg*: seq[uint] #vediamo se ba bene!!!! usare uint no byte senno niente numeri >255!!!
-    #fbFontName: string
-    
-# ---------- INIZIO Prototipi Procedure Private ----------
+    fbWidth*, fbHeight*, fbStride*: int  ## physical size in pixels; stride = bytes per page
+    fbOffset*: int                       ## index of the first pixel byte in fbBuff (e.g. 1 if fbBuff[0] is a control byte)
+    xSizeFont*, ySizeFont*: int          ## size of the current font (5 x 8)
+    xSizeImg*, ySizeImg*: int            ## size of the current named image
+    fbRotation*: uint8                   ## 0 = normal, 1 = 90°, 2 = 180°, 3 = 270°
+    fbBuff*: seq[byte]                   ## the buffer sent to the display
+    fbFont*: array[0..95, array[0..4, byte]]  ## current font (characters 32..127)
+    fbImg*: seq[uint]                    ## current named image (one value per column)
+    fbFontName: string                   ## cache: name of the loaded font
+    fbImgName: string                    ## cache: name of the loaded image
+
+# ---------- Private procedures ----------
+proc toPhys(self: Framebuffer; x, y: int): tuple[x, y: int] {.inline.}
 proc setPixelFb(self: Framebuffer; x, y, color: int)
-proc getPixelFb(self: Framebuffer; x, y: int): uint8
-proc fillRectD1(self: Framebuffer; x ,y ,width, height, color: int)
+proc fillFb(self: Framebuffer; color: int)
+proc fillRectD1(self: Framebuffer; x, y, width, height, color: int)
 proc fillRect(self: Framebuffer; x, y, width, height, color: int)
-proc pixel(self: Framebuffer; x, y: int; color=none(int)): Option[uint8]
 proc drawChar(self: Framebuffer; dcChar: char; x, y, color, txHeight: int; size=1)
 proc drawImage(self: Framebuffer; xPos, yPos, color: int)
-proc fillFb(self: Framebuffer; color: int)
-# ---------- FINE Prototipi Procedure Private ------------
-# ---------- INIZIO Prototipi Procedure Pubbliche --------
+proc drawImgData(self: Framebuffer; columns: openArray[uint]; width, height, xPos, yPos, color: int)
+# ---------- Public procedures ----------
+proc widthFb*(self: Framebuffer): int
+proc heightFb*(self: Framebuffer): int
+proc pixelFb*(self: Framebuffer; x, y, color: int)
+proc getPixelFb*(self: Framebuffer; x, y: int): int
 proc clearFb*(self: Framebuffer; color=0)
-proc rectFb*(self: Framebuffer; x ,y, width, height, color: int, fill=false)
-proc lineFb*(self: Framebuffer, xStr, yStr, xEnd, yEnd, color: int)
+proc rectFb*(self: Framebuffer; x, y, width, height, color: int; fill=false)
 proc hlineFb*(self: Framebuffer; x, y, width, color: int)
 proc vlineFb*(self: Framebuffer; x, y, height, color: int)
-proc circleFb*(self: Framebuffer; xCenter, yCenter, radius, color: int)
-proc textFb*(self: Framebuffer; text: string; x, y, color: int; charType="std"; size=1, direct=true)
-proc loadCharsFb*(self: Framebuffer; charType="std") #: tuple[sizeW, sizeH: int]
-proc loadImageFb*(self: Framebuffer; nameImg = "img1")
+proc lineFb*(self: Framebuffer; xStr, yStr, xEnd, yEnd, color: int)
+proc circleFb*(self: Framebuffer; xCenter, yCenter, radius, color: int; fill=false)
+proc textFb*(self: Framebuffer; text: string; x, y, color: int; charType="std"; size=1; direct=true)
+proc textFb*(self: Framebuffer; text: string; x, y, color: int; font: FontData; size=1)
+proc loadCharsFb*(self: Framebuffer; charType="std")
+proc loadImageFb*(self: Framebuffer; nameImg="img1")
 proc imageFb*(self: Framebuffer; x, y, color: int; nameImg="img1"; direct=true)
-# ---------- FINE Prototipi Procedure Pubbliche --------
+proc imageFb*(self: Framebuffer; x, y, color: int; img: ImageDisplay)
 
-proc setPixelFb(self: Framebuffer; x, y, color: int) = #ok!
-  let index = (y shr 3)*self.fbStride+x
-  let offset = y and 0x07
-  var h: uint8
+proc cMemset(dest: pointer; c: cint; n: csize_t) {.importc: "memset", header: "<string.h>".}
+
+# ======================= coordinates =======================
+
+proc toPhys(self: Framebuffer; x, y: int): tuple[x, y: int] {.inline.} =
+  # logical (rotated) coordinates -> physical coordinates of the display
+  case self.fbRotation
+  of 1: result = (self.fbWidth-1-y, x)
+  of 2: result = (self.fbWidth-1-x, self.fbHeight-1-y)
+  of 3: result = (y, self.fbHeight-1-x)
+  else: result = (x, y)
+
+proc widthFb*(self: Framebuffer): int =
+  ## Width in pixels as seen by the drawing procedures (rotation included).
+  result = if self.fbRotation in {1'u8, 3'u8}: self.fbHeight else: self.fbWidth
+
+proc heightFb*(self: Framebuffer): int =
+  ## Height in pixels as seen by the drawing procedures (rotation included).
+  result = if self.fbRotation in {1'u8, 3'u8}: self.fbWidth else: self.fbHeight
+
+# ======================= pixels =======================
+
+proc setPixelFb(self: Framebuffer; x, y, color: int) =
+  # physical coordinates, no checks
+  let index = self.fbOffset + (y shr 3)*self.fbStride + x
+  let mask = 1'u8 shl (y and 0x07)
   if color != 0:
-    h = uint8(color shl offset)
-  self.fbBuff[index] = (self.fbBuff[index] and uint8(not(0x01 shl offset))) or h
-
-proc getPixelFb(self: Framebuffer; x, y: int): uint8 = #credo uint8, per ora auto..
-  let index = (y shr 3)*self.fbStride+x
-  let offset = y and 0x07
-  result = (self.fbBuff[index] shr offset) and 0x01
-
-proc fillFb(self: Framebuffer; color: int) = #ok!
-  var fill: uint8
-  if color == 1: 
-    fill = 0xFF
+    self.fbBuff[index] = self.fbBuff[index] or mask
   else:
-    fill = 0x00
-  for indx in countup(1, len(self.fbBuff)-2):
-    #print("Fill: " & $fill)
-    self.fbBuff[indx] = fill
-  #print("FbBuffer: " & $self.fbBuff & "Elenemt = " & $self.fbBuff.len)
+    self.fbBuff[index] = self.fbBuff[index] and not mask
 
-proc fillRectD1(self: Framebuffer; x ,y ,width, height, color: int) = #ok!
-  var 
-    frY = y
-    frHeight = height
-    index: int
-    offset: int
-    h: uint8
-  while frHeight > 0:
-    index = (frY shr 3)*self.fbStride+x
-    offset = frY and 0x07
+proc pixelFb*(self: Framebuffer; x, y, color: int) =
+  ## Light (color=1) or turn off (color=0) a single pixel.
+  ## Points outside the display are ignored.
+  let p = self.toPhys(x, y)
+  if p.x < 0 or p.x >= self.fbWidth or p.y < 0 or p.y >= self.fbHeight:
+    return
+  self.setPixelFb(p.x, p.y, color)
+
+proc getPixelFb*(self: Framebuffer; x, y: int): int =
+  ## Read a pixel: returns 1 (on), 0 (off) or -1 if (x, y) is outside the display.
+  let p = self.toPhys(x, y)
+  if p.x < 0 or p.x >= self.fbWidth or p.y < 0 or p.y >= self.fbHeight:
+    return -1
+  let index = self.fbOffset + (p.y shr 3)*self.fbStride + p.x
+  result = int((self.fbBuff[index] shr (p.y and 0x07)) and 0x01)
+
+# ======================= fill / rectangles / lines =======================
+
+proc fillFb(self: Framebuffer; color: int) =
+  let fill = if color != 0: 0xFF else: 0x00
+  let nBytes = len(self.fbBuff) - self.fbOffset
+  if nBytes > 0:
+    cMemset(self.fbBuff[self.fbOffset].addr, cint(fill), csize_t(nBytes))
+
+proc clearFb*(self: Framebuffer; color=0) =
+  ## Clear the whole buffer (color=0, default) or light it completely (color=1).
+  self.fillFb(color)
+
+proc fillRectD1(self: Framebuffer; x, y, width, height, color: int) =
+  # physical coordinates, already clipped. Works one page (8 rows) at a time.
+  var frY = y
+  let yStop = y + height
+  while frY < yStop:
+    let bitStart = frY and 0x07
+    let bitEnd = min(8, bitStart + (yStop - frY))
+    let mask = uint8((0xFF shl bitStart) and (0xFF shr (8 - bitEnd)))
+    let index = self.fbOffset + (frY shr 3)*self.fbStride + x
     if color != 0:
-      h = uint8(color shl offset)
-    for j in countup(1, width):
-      self.fbBuff[index+j] = (self.fbBuff[index+j] and byte(not(0x01 shl offset))) or h
-    frY += 1
-    frHeight -= 1
+      for i in index ..< index+width:
+        self.fbBuff[i] = self.fbBuff[i] or mask
+    else:
+      for i in index ..< index+width:
+        self.fbBuff[i] = self.fbBuff[i] and not mask
+    frY += bitEnd - bitStart
 
 proc fillRect(self: Framebuffer; x, y, width, height, color: int) =
   self.rectFb(x=x, y=y, width=width, height=height, color=color, fill=true)
-  
-proc rectFb*(self: Framebuffer; x ,y, width, height, color: int, fill=false) = #ok!
-  ## Draw a rectangle on the display with the coordinates indicated.
+
+proc rectFb*(self: Framebuffer; x, y, width, height, color: int; fill=false) =
+  ## Draw a rectangle (outline, or filled with `fill=true`).
   ##
-  runnableExamples:
-    rect()
-  ## **Parameters:**
-  ## - *x*: initial point on the axis of the X of the rectangle.
-  ## - *y*: initial point on the axis of the Y of the rectangle.
-  ## - *width:* length of the segment on the X axis.
-  ## - *height:* length of the segment on the Y axis.
-  ## - *color:* if color = 1 lights the pixels, if color = 0 turns off the pixels.
-  ## - *fill:* if *false* does not color the rectangle, if *true* it fills it
-  var #!! dove ce x e y forse ma messo rX ed rY
+  ## - *x*, *y*: top-left corner.
+  ## - *width*, *height*: size in pixels.
+  ## - *color*: 1 lights the pixels, 0 turns them off.
+  ## - *fill*: false = outline only, true = filled.
+  if fill == false:
+    # outline = 4 filled lines, each one clipped on its own
+    if width < 1 or height < 1:
+      return
+    self.rectFb(x=x, y=y, width=width, height=1, color=color, fill=true)
+    self.rectFb(x=x, y=y+height-1, width=width, height=1, color=color, fill=true)
+    self.rectFb(x=x, y=y, width=1, height=height, color=color, fill=true)
+    self.rectFb(x=x+width-1, y=y, width=1, height=height, color=color, fill=true)
+    return
+  var
     rX = x
     rY = y
     rWidth = width
     rHeight = height
-    
   if self.fbRotation == 1:
-    rX = y; rY = x
+    rX = self.fbWidth-y-height
+    rY = x
     rWidth = height; rHeight = width
-    rX = self.fbWidth-rX-width
   elif self.fbRotation == 2:
-    rX = self.fbWidth-rX-width
-    rY = self.fbHeight-rY-height
+    rX = self.fbWidth-x-width
+    rY = self.fbHeight-y-height
   elif self.fbRotation == 3:
-    rX= y; rY = x
+    rX = y
+    rY = self.fbHeight-x-width
     rWidth = height; rHeight = width
-    rY = self.fbHeight-rY-height
-  if width < 1 or height < 1 or (rX+width) <= 0 or (rY+height) <= 0 or rY >= self.fbHeight or rX >= self.fbWidth:
-    echo("errore... fors eun raise!")
-  let xEnd = min(self.fbWidth-1, rX+width-1)
-  let yEnd = min(self.fbHeight-1, rY+height-1)
+  if rWidth < 1 or rHeight < 1 or (rX+rWidth) <= 0 or (rY+rHeight) <= 0 or
+     rY >= self.fbHeight or rX >= self.fbWidth:
+    return  # completely outside the display
+  let xEnd = min(self.fbWidth-1, rX+rWidth-1)
+  let yEnd = min(self.fbHeight-1, rY+rHeight-1)
   rX = max(rX, 0)
   rY = max(rY, 0)
-  if fill == true:
-    self.fillRectD1(x=rX ,y=rY ,width=xEnd-rX+1, height=yEnd-rY+1, color=color) #buona x hline
-  elif fill == false:
-    self.fillRectD1(x=rX ,y=rY ,width=xEnd-rX+1, height=1, color=color) #ok!!
-    self.fillRectD1(x=rX ,y=rY ,width=1, height=yEnd-rY+1, color=color) #sembra non vada!!
-    self.fillRectD1(x=rX ,y=yEnd ,width=xEnd-rX+1, height=1, color=color) #ok!!
-    self.fillRectD1(x=xEnd ,y=rY ,width=1, height=yEnd-rY+1, color=color)# non va!!
+  self.fillRectD1(x=rX, y=rY, width=xEnd-rX+1, height=yEnd-rY+1, color=color)
 
-proc pixel(self: Framebuffer; x, y: int; color=none(int)): Option[uint8] =
-  var
-    pX = x
-    pY = y
-  if self.fbRotation == 1:
-    pX = y; pY = x
-    pX = self.fbWidth-pX-1
-  elif self.fbRotation == 2:
-    pX = self.fbWidth-pX-1
-    pY = self.fbHeight-pY-1
-  elif self.fbRotation == 3:
-    pX = y; pY = x
-    pY = self.fbHeight-pY-1
-  if pX < 0 or pX >= self.fbWidth or pY < 0 or pY >= self.fbHeight:
-    echo "errore, ma dovrebbe torbnare NONE"
-  if isNone(color):
-    result = some(self.getPixelFb(x=pX, y=pY))
-  else:
-    self.setPixelFb(x=pX, y=pY, color=color.get())
-    result = none(uint8)
-    
-proc hlineFb*(self: Framebuffer; x, y, width, color: int) = #ok!
-  ## Trace a simple horizontal line.
-  ##
-  runnableExamples:
-    hline(x=5, y=35, width=18, color=1)
-  ## **Parameters:**
-  ## - *x:* initial point on the axis of the X of the line.
-  ## - *y:* initial point on the axis of the Y of the line.
-  ## - *width:* length of the segment on the X axis.
-  ## - *color:* if color = 1 lights the pixels, if color = 0 turns off the pixels.
-  self.rectFb(x=x ,y=y, width=width, height=1, color=color, fill=true)
+proc hlineFb*(self: Framebuffer; x, y, width, color: int) =
+  ## Horizontal line from (x, y), *width* pixels long.
+  self.rectFb(x=x, y=y, width=width, height=1, color=color, fill=true)
 
-proc vlineFb*(self: Framebuffer; x, y, height, color: int) = #ok!
-  ## Trace a simple vertical line.
-  ##
-  runnableExamples:
-    vline(x=5, y=35, height=18, color=1)
-  ## **Parameters:**
-  ## - *x:* initial point on the axis of the X of the line.
-  ## - *y:* initial point on the axis of the Y of the line.
-  ## - *height:* length of the segment on the Y axis.
-  ## - *color:* if color = 1 lights the pixels, if color = 0 turns off the pixels.
-  self.rectFb(x=x ,y=y, width=1, height=height, color=color, fill=true)
-    
-proc lineFb*(self: Framebuffer, xStr, yStr, xEnd, yEnd, color: int) = #ok!
-  ## Trace a line that can go in all directions
-  ##
-  runnableExamples:
-    line()
-  ## **Parameters:**
-  ## - *xStr:* initial point on the axis of the X of the line.
-  ## - *yStr:* initial point on the axis of the Y of the line.
-  ## - *xEnd:* final point on the axis of the X of the line.
-  ## - *yEnd:* final point on the axis of the Y of the line.
-  ## - *height:* length of the segment on the Y axis.
-  ## - *color:* if color = 1 lights the pixels, if color = 0 turns off the pixels.
+proc vlineFb*(self: Framebuffer; x, y, height, color: int) =
+  ## Vertical line from (x, y), *height* pixels long.
+  self.rectFb(x=x, y=y, width=1, height=height, color=color, fill=true)
+
+proc lineFb*(self: Framebuffer; xStr, yStr, xEnd, yEnd, color: int) =
+  ## Line in any direction from (xStr, yStr) to (xEnd, yEnd), both ends included
+  ## (Bresenham, integer only).
   var
-    lXzero = xStr
-    lYzero = yStr
-    lXone = xEnd
-    lYone = yEnd
-    err: float
+    lX = xStr
+    lY = yStr
+    err: int
   let
-    dX = abs(lXone-lXzero)
-    dY = abs(lYone-lYzero)
+    dX = abs(xEnd-xStr)
+    dY = abs(yEnd-yStr)
     sX = if xStr > xEnd: -1 else: 1
     sY = if yStr > yEnd: -1 else: 1
+  if dY == 0:
+    self.hlineFb(x=min(xStr, xEnd), y=yStr, width=dX+1, color=color)
+    return
+  if dX == 0:
+    self.vlineFb(x=xStr, y=min(yStr, yEnd), height=dY+1, color=color)
+    return
   if dX > dY:
-    err = float(dX) / 2.0
-    while lXzero != lXone:
-      discard self.pixel(x=lXzero, y=lYzero,color=some(color))
-      err -= float(dY)
+    err = dX div 2
+    while lX != xEnd:
+      self.pixelFb(x=lX, y=lY, color=color)
+      err -= dY
       if err < 0:
-        lYzero += sY
-        err  += float(dX)
-      lXzero += sX
+        lY += sY
+        err += dX
+      lX += sX
   else:
-    err = float(dY)/2.0
-    while lYzero != lYone:
-      discard self.pixel(x=lXzero, y=lYzero,color=some(color))
-      err -= float(dX)
+    err = dY div 2
+    while lY != yEnd:
+      self.pixelFb(x=lX, y=lY, color=color)
+      err -= dX
       if err < 0:
-        lYzero += sX
-        err += float(dY)
-      lYzero += sY
-  discard self.pixel(x=lXzero, y=lYzero,color=some(color))
-  
-proc circleFb*(self: Framebuffer; xCenter, yCenter, radius, color: int) =
-  ## Draw a circle in the coordinates indicated and with the indicated radius.
-  ##
-  runnableExamples:
-    circle(xCenter=110, yCenter=20, radius=12, color=1)
-  ## **Parameters:**
-  ## - *xCenter:* position of the Center on the Axis X.
-  ## - *yCenter:* position of the Center on the Axis Y.
-  ## - *radius:* defines the circle radius
-  ## - *color:* if color = 1 lights the pixels, if color = 0 turns off the pixels.
+        lX += sX
+        err += dY
+      lY += sY
+  self.pixelFb(x=lX, y=lY, color=color)
+
+# ======================= circles =======================
+
+proc circleFb*(self: Framebuffer; xCenter, yCenter, radius, color: int; fill=false) =
+  ## Circle with center (xCenter, yCenter) and the given radius (midpoint algorithm).
+  ## With `fill=true` the circle is filled.
+  if radius < 0:
+    return
   var
-    x = radius-1
-    dX = 1
-    dY = 1
-    y = 0
-    err = dX-(radius shl 1)
-  while x >= y:
-    discard self.pixel(xCenter+x, yCenter+y, color=some(color))
-    discard self.pixel(xCenter+y, yCenter+x, color=some(color))
-    discard self.pixel(xCenter-y, yCenter+x, color=some(color))
-    discard self.pixel(xCenter-x, yCenter+y, color=some(color))
-    discard self.pixel(xCenter-x, yCenter-y, color=some(color))
-    discard self.pixel(xCenter-y, yCenter-x, color=some(color))
-    discard self.pixel(xCenter+y, yCenter-x, color=some(color))
-    discard self.pixel(xCenter+x, yCenter-y, color=some(color))
-    if err <= 0:
-      y += 1
-      err += dY
-      dY += 2
-    if err > 0:
-      x -= 1
-      dX += 2
-      err += dX-(radius shl 1)
-      
-proc clearFb*(self: Framebuffer; color=0) =
-  ## Delete all drawings and characters on the display.
-  ##
-  runnableExamples:
-    clear()
-  ## **Parameters:**
-  self.fillFb(color=color)
-  
-proc textFb*(self: Framebuffer; text: string; x, y, color: int; charType="std"; size=1; direct=true) =
-  ## Print a string on the display in the indicated position.
-  ##
-  runnableExamples:
-    text(text="Hello", x=35, y=17, color=1)
-  ## **Parameters:**
-  ## - *text:* string to print on the display.
-  ## - *x:* initial point on the axis of the X of the text.
-  ## - *y:* initial point on the axis of the Y of the text.
-  ## - *color:* if color = 1 lights the pixels, if color = 0 turns off the pixels.
-  ## - *charType:* choose the type of character you want to use.
-  ## - *size:* choose the size with which to multiply the character (only integers).
-  ## - *direct:* for internal use of the library.
-  let
+    f = 1 - radius
+    ddFx = 1
+    ddFy = -2 * radius
+    x = 0
+    y = radius
+  if fill:
+    self.vlineFb(x=xCenter, y=yCenter-radius, height=2*radius+1, color=color)
+  else:
+    self.pixelFb(xCenter, yCenter+radius, color)
+    self.pixelFb(xCenter, yCenter-radius, color)
+    self.pixelFb(xCenter+radius, yCenter, color)
+    self.pixelFb(xCenter-radius, yCenter, color)
+  while x < y:
+    if f >= 0:
+      y -= 1
+      ddFy += 2
+      f += ddFy
+    x += 1
+    ddFx += 2
+    f += ddFx
+    if fill:
+      self.vlineFb(x=xCenter+x, y=yCenter-y, height=2*y+1, color=color)
+      self.vlineFb(x=xCenter-x, y=yCenter-y, height=2*y+1, color=color)
+      self.vlineFb(x=xCenter+y, y=yCenter-x, height=2*x+1, color=color)
+      self.vlineFb(x=xCenter-y, y=yCenter-x, height=2*x+1, color=color)
+    else:
+      self.pixelFb(xCenter+x, yCenter+y, color)
+      self.pixelFb(xCenter-x, yCenter+y, color)
+      self.pixelFb(xCenter+x, yCenter-y, color)
+      self.pixelFb(xCenter-x, yCenter-y, color)
+      self.pixelFb(xCenter+y, yCenter+x, color)
+      self.pixelFb(xCenter-y, yCenter+x, color)
+      self.pixelFb(xCenter+y, yCenter-x, color)
+      self.pixelFb(xCenter-y, yCenter-x, color)
 
-    #self.fbRatioSize = 3#int(1.25*float(setxy.sizeW))
-    dotCharMax = int(((self.fbWidth/8)+5)*5) #calcola i punti massimi utilizzabili dai caratteri (tile per lo schift x)
-    #ratioSize = int(1.25*float(self.xSizeFont))
-  var
-    fraWidth = self.fbWidth
-    fraHeight = self.fbHeight
-    xChar: int
-    #self.xSizeFont, txHeight: int
-    txHeight: int
-    tY = y
-    tText = text
-  if direct == true:
-    self.loadCharsFb(charType)# deve tirare su (aggiornare) i font ogni volta che si invoca test
-  while (len(tText)*5)+int(float(x)*0.9) >= dotCharMax+1: #(1/ratioSize)) >= dotCharMax+1: #x deve valere x*0.8 altrimenti calcola sballato
-    #print(tText)
-    tText = tText[0..^2]
-    if len(tText) == 0:
-      break
+# ======================= text =======================
 
-  if self.fbRotation in [uint8(1), uint8(3)] == true:
-    fraWidth=fraHeight; fraHeight=fraWidth
-  for chunk in tText.split('\n'):
-    #self.xSizeFont = setxy.sizeW
-    txHeight = self.ySizeFont
-    for index, charFor in pairs(chunk):
-      xChar = x+(index*(int(self.xSizeFont+1)))*size
-      if xChar+(self.xSizeFont*size) > 0 and xChar < int(fraWidth) and y+(txHeight*size) > 0 and y < int(fraHeight):
-        self.drawChar(dcChar=charFor, x=xChar, y=y, color=color, txHeight=txHeight, size=size)
-    tY += txHeight*size
-
-proc imageFb*(self: Framebuffer; x, y, color: int; nameImg="img1"; direct=true) =
-  self.loadImageFb(nameImg=nameImg)
-  self.drawImage(xPos=x, yPos=y, color=color)
-
-# ---------- Da qui parte lc conversione della classepy BitMapFont ---------------
-proc loadCharsFb*(self: Framebuffer; charType="std") = #:tuple[sizeW, sizeH: int] =
-  let loadFont = initChar(charType) #chiama il modulo dove è definito seix sizey e fonts
-  self.fbFont = loadFont.byteChar #carica  i font
+proc loadCharsFb*(self: Framebuffer; charType="std") =
+  ## Load a font of the library by name ("std", "test"). Reloads only if the name changes.
+  if charType == self.fbFontName:
+    return
+  let loadFont = initChar(charType)
+  self.fbFont = loadFont.byteChar
   self.xSizeFont = loadFont.xSize
   self.ySizeFont = loadFont.ySize
-  #result = (loadFont.xSizeFont, loadFont.ySizeFont)
+  self.fbFontName = charType
 
-proc loadImageFb*(self: Framebuffer; nameImg="img1") = #carica immagine (Ver 0.8.0)
-#invenbtya qualcosa del tipo se immagine = a quella vecchia non ricaricare
+proc drawChar(self: Framebuffer; dcChar: char; x, y, color, txHeight: int; size=1) =
+  var dcIndexFont = ord(dcChar) - 32
+  if dcIndexFont < 0 or dcIndexFont > high(self.fbFont):
+    dcIndexFont = high(self.fbFont)  # unknown character -> last glyph (box)
+  if size == 1 and self.fbRotation == 0 and txHeight == 8 and x >= 0 and y >= 0 and
+     x+self.xSizeFont <= self.fbWidth and y+8 <= self.fbHeight:
+    # fast path: each font column is already a vertical byte, written straight into
+    # the buffer (split on two pages when y is not a multiple of 8)
+    let shift = y and 0x07
+    var index = self.fbOffset + (y shr 3)*self.fbStride + x
+    for charX in 0 ..< self.xSizeFont:
+      let dcLine = uint16(self.fbFont[dcIndexFont][charX]) shl shift
+      let lowPart = uint8(dcLine and 0xFF)
+      let highPart = uint8(dcLine shr 8)
+      if color != 0:
+        self.fbBuff[index] = self.fbBuff[index] or lowPart
+        if highPart != 0:
+          self.fbBuff[index+self.fbStride] = self.fbBuff[index+self.fbStride] or highPart
+      else:
+        self.fbBuff[index] = self.fbBuff[index] and not lowPart
+        if highPart != 0:
+          self.fbBuff[index+self.fbStride] = self.fbBuff[index+self.fbStride] and not highPart
+      index += 1
+    return
+  # general path: rotation, size > 1, characters on the edges
+  for charX in 0 ..< self.xSizeFont:
+    let dcLine = self.fbFont[dcIndexFont][charX]
+    for charY in 0 ..< txHeight:
+      if ((dcLine shr charY) and 0x1) == 1:
+        if size == 1:
+          self.pixelFb(x=x+charX, y=y+charY, color=color)
+        else:
+          self.fillRect(x=x+charX*size, y=y+charY*size, width=size, height=size, color=color)
+
+proc textFb*(self: Framebuffer; text: string; x, y, color: int; charType="std"; size=1; direct=true) =
+  ## Print a string; "\n" starts a new line under the first one.
+  ##
+  ## - *text*: string to print (characters 32..127; others are drawn as a box).
+  ## - *x*, *y*: top-left corner of the first character.
+  ## - *color*: 1 lights the pixels, 0 turns them off (to erase a text, write it again with 0).
+  ## - *charType*: name of a font of the library ("std", "test").
+  ## - *size*: integer magnification (1 = 5x8 pixels, 2 = 10x16 ...).
+  ## - *direct*: true = load *charType* first; false = use the font already loaded.
+  if direct == true:
+    self.loadCharsFb(charType)
+  let
+    fraWidth = self.widthFb()
+    fraHeight = self.heightFb()
+    txHeight = self.ySizeFont
+    stepX = (self.xSizeFont+1)*size  # character + 1 column of space
+    charW = self.xSizeFont*size
+    charH = txHeight*size
+  var
+    tY = y
+    column = 0
+  for charFor in text:
+    if charFor == '\n':
+      tY += charH
+      column = 0
+      continue
+    let xChar = x + column*stepX
+    column += 1
+    if xChar+charW > 0 and xChar < fraWidth and tY+charH > 0 and tY < fraHeight:
+      self.drawChar(dcChar=charFor, x=xChar, y=tY, color=color, txHeight=txHeight, size=size)
+
+proc textFb*(self: Framebuffer; text: string; x, y, color: int; font: FontData; size=1) =
+  ## Print a string with a font defined in your own program (see `FontData`, `setChar`).
+  ## Example: `d.text("Ciao", 0, 0, 1, font = myFont)`
+  self.fbFont = font
+  self.xSizeFont = 5
+  self.ySizeFont = 8
+  self.fbFontName = ""  # the next text(charType=...) reloads its own font
+  self.textFb(text=text, x=x, y=y, color=color, size=size, direct=false)
+
+# ======================= images =======================
+
+proc loadImageFb*(self: Framebuffer; nameImg="img1") =
+  ## Load an image of the library by name. Reloads only if the name changes.
+  if nameImg == self.fbImgName:
+    return
   let loadImage = initImg(nameImg = nameImg)
   self.fbImg = loadImage.byteImg
   self.xSizeImg = loadImage.xSizeImg
   self.ySizeImg = loadImage.ySizeImg
-  
-proc drawChar(self: Framebuffer; dcChar: char; x, y, color, txHeight: int; size=1) =
-  var
-    dcIndexFont: uint8
-    dcLine: byte
-    prova = 0
-  for charX in 0..self.xSizeFont-1: #-1 qui ci va!!!
-    dcIndexFont = uint8(ord(dcChar)-(32))
-    dcLine = self.fbFont[dcIndexFont][prova] #(0xaa) #1010101 per test
-    for charY in 0..txHeight-1: #qui -1 non so ma per ora lo metto
-      if ((dcLine shr charY) and 0x1) == 1 :
-        self.fillRect(x=x+charX*size, y=y+charY*size, width=size, height=size, color=color)
-    if prova > 3:
-      prova = 0
-    else:
-      prova += 1
+  self.fbImgName = nameImg
 
-proc drawImage(self: Framebuffer; xPos, yPos, color: int) = #traccia immagina a display (Ver 0.8.0).
-  var 
-    cont= 1
-    x=xPos
-    y=yPos
-  if x+self.xSizeImg > self.fbWidth or x < 1: #posiziona xmax correttamente indipendente da grandezza immagine.
-    x=1
-  if y+self.ySizeImg > self.fbHeight or y < 1: #posiziona ymax correttamente indipendente da grandezza immagine.
-    y=1
-  for colonneImg in 0..<self.ySizeImg: #ok valore corretto
-    for byteImg in 0..<self.xSizeImg: #ok valore corretto
-      #print($cont & ": " & "Immagine: " & $self.fbImg[byteImg])
-      cont.inc()
-      if ((self.fbImg[byteImg] shr colonneImg) and 0x01) == 1:
-        discard self.pixel(x=x+byteImg, y=y+colonneImg, color=some(color))
-        
-    
-      
+proc drawImgData(self: Framebuffer; columns: openArray[uint]; width, height, xPos, yPos, color: int) =
+  for byteImg in 0 ..< min(width, len(columns)):
+    let column = columns[byteImg]
+    if column == 0:
+      continue
+    for row in 0 ..< height:
+      if ((column shr row) and 0x01) == 1:
+        self.pixelFb(x=xPos+byteImg, y=yPos+row, color=color)
+
+proc drawImage(self: Framebuffer; xPos, yPos, color: int) =
+  self.drawImgData(self.fbImg, self.xSizeImg, self.ySizeImg, xPos, yPos, color)
+
+proc imageFb*(self: Framebuffer; x, y, color: int; nameImg="img1"; direct=true) =
+  ## Draw an image of the library (images.nim) by name, top-left corner in (x, y).
+  ## The part outside the display is clipped. *direct* is kept for compatibility.
+  self.loadImageFb(nameImg=nameImg)
+  self.drawImage(xPos=x, yPos=y, color=color)
+
+proc imageFb*(self: Framebuffer; x, y, color: int; img: ImageDisplay) =
+  ## Draw an image defined in your own program with `makeImg`.
+  ## Example: `const heart = makeImg([0x0C'u, 0x1E, 0x3C, 0x1E, 0x0C], rows = 6)`
+  ## then `d.image(10, 10, 1, img = heart)`
+  self.drawImgData(img.byteImg, img.xSizeImg, img.ySizeImg, x, y, color)
