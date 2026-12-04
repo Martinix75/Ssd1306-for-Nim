@@ -433,7 +433,7 @@ d.show()
 
 `tools/ssd1306_img.py` (Python 3) writes the `makeImg` line for you.
 
-**From a text file** (`#`, `X`, `*`, `1` = on; anything else = off):
+**From a text file** (`#`, `X`, `*`, `1`, `O`, `@` = on; anything else = off):
 
 ```
 $ cat heart.txt
@@ -458,6 +458,32 @@ const logo = makeImg([...], rows = 16)
 - Dark pixels are on. Use `--invert` for light drawings on a dark background, and `--threshold 0..255` to choose the limit (default 128).
 - Prepare the picture **already at its final size**, in black and white (any image editor works). One pixel of the picture is one pixel of the display.
 - Pictures taller than 32 rows are cut into stripes of 32 rows (`logo0`, `logo1` …). Draw them one under the other, at `y`, `y + 32`, `y + 64` …. The tool tells you where.
+
+### All the options of the tool
+
+| Option | Meaning |
+|---|---|
+| `--name NAME` | Name of the Nim constant (default: the file name). |
+| `--char C` | Make a `setChar` line for character `C` (drawing of at most 5 columns x 8 rows). Put the character between single quotes, so the shell leaves it alone (e.g. `--char 'A'`). |
+| `--font NAME` | Name of the font variable in the `setChar` line (default `myFont`). |
+| `--invert` | Pictures: light pixels are on (for light drawings on a dark background). |
+| `--threshold N` | Pictures: dark limit, 0..255 (default 128). Lower it if too many pixels are on, raise it if too few are on. |
+| `--help` | Shows all the options. |
+
+- In text files, `#`, `X`, `x`, `*`, `1`, `O` and `@` mean on. Lines may have different lengths, and the short ones are completed with off pixels.
+- Pillow is needed only for pictures (`pip install pillow`, or the `python3-Pillow` package of your Linux distribution).
+- You can save the result to a file and include it in your program:
+
+  ```
+  $ python3 tools/ssd1306_img.py logo.png --name logo > logo_img.nim
+  ```
+
+  ```nim
+  include logo_img      # now the constant "logo" exists
+  d.image(0, 0, 1, img = logo)
+  ```
+
+- Tip: draw small things (icons, symbols, characters) in a text file, where you see the result immediately. Keep pictures for logos and bigger drawings.
 
 ### Images of the library
 
