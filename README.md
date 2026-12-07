@@ -1,6 +1,6 @@
 # SSD1306 OLED driver for Raspberry Pi Pico, written in Nim
 
-A pure-Nim driver for the small monochrome **SSD1306 OLED displays** (0.96" 128x64, 0.91" 128x32, 0.66" 64x48 …) connected via **I2C** to a Raspberry Pi Pico / Pico 2 (RP2040, RP2350), built on [picostdlib](https://github.com/Martinix75/picostdlib).
+A pure-Nim driver for the small monochrome **SSD1306 OLED displays** (0.96" 128x64, 0.91" 128x32, 0.66" 64x48 …), and for the bigger **SSD1309** ones (2.42" 128x64), connected via **I2C** to a Raspberry Pi Pico / Pico 2 (RP2040, RP2350), built on [picostdlib](https://github.com/Martinix75/picostdlib).
 
 ![shapes](docs/shapes.png)
 
@@ -512,8 +512,11 @@ while true:
 | Display | `width`, `height` | Status |
 |---|---|---|
 | 0.96" 128x64 | 128, 64 | ✅ tested |
+| 2.42" 128x64 **SSD1309** | 128, 64 | ✅ tested (see the note below) |
 | 0.91" 128x32 | 128, 32 | supported (special settings in the init), not tested on hardware yet |
 | 0.66" 64x48 | 64, 48 | supported (column offset 32 handled by `show()`), not tested on hardware yet |
+
+> **SSD1309 (2.42" modules)**: the SSD1309 is the "big brother" of the SSD1306, made for larger panels, and it understands the same commands. Use this driver with `width=128, height=64`. The SSD1309 has no internal charge pump: it simply ignores that command, because the module has its own voltage converter on board. Its glass has a wide black border around the lit area, so the drawings may *look* smaller than the display: draw `d.rect(0, 0, d.width, d.height, 1)` to see the real edges.
 
 > ⚠️ **1.3" modules are usually SH1106, not SSD1306**, even when they are sold as "SSD1306". They need a different driver. With this one the image looks shifted by 2 columns, with a stripe of noise on one side, or does not work at all.
 
