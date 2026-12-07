@@ -9,8 +9,8 @@
                 frameBuffer.nim, font5x8.nim, images.nim
   Bus         : I2C (address 0x3C, or 0x3D on some modules), up to 400 kHz
   Datasheet   : https://cdn-shop.adafruit.com/datasheets/SSD1306.pdf
-  Version     : 1.0.0
-  Tested      : RP2040 + SSD1306 128x64 (I2C), Nim 2.2.x, picostdlib 0.4.x
+  Version     : 1.0.1
+  Tested      : RP2040 + SSD1306 128x64 and 128x32 (I2C), Nim 2.2.x, picostdlib 0.4.x
   Author      : Martin Andrea (Martinix75)
   Repository  : https://github.com/Martinix75/Raspberry_Pico/tree/main/Libs/ssd1306
 
@@ -45,14 +45,13 @@ import frameBuffer
 export frameBuffer
 
 const
-  ssd1306Ver* = "1.0.0"
+  ssd1306Ver* = "1.0.1"
   setContrast = 0x81
   setEntireOn = 0xA4
   setNormInv = 0xA6
   setDisp = 0xAE
   setMemAddr = 0x20
-  setColAddr = 0x21
-  setPageAddr = 0x22
+  setPageStart = 0xB0
   setDispStartLine = 0x40
   setSegRemap = 0xA0
   setMuxRatio = 0xA8
@@ -71,12 +70,12 @@ type
     pages: int
     externalVcc: bool
     temp: array[0..1, byte]
+    pageBuf: seq[byte]   # 0x40 + one page, used by show()
 
 # ---------- Private procedures ----------
 proc initDisplay(self: SSD1306I2C)
 proc writeCmd(self: SSD1306I2C; cmd: uint8)
 proc writeCmds(self: SSD1306I2C; cmds: openArray[int])
-proc writeData(self: SSD1306I2C)
 # ---------- Public procedures ----------
 proc newSsd1306I2C*(i2c: ptr I2cInst; lcdAdd: uint8; width, height: int; externalVcc=false; rotation=0): SSD1306I2C
 proc powerOff*(self: SSD1306I2C)
@@ -118,12 +117,14 @@ proc newSsd1306I2C*(i2c: ptr I2cInst; lcdAdd: uint8; width, height: int; externa
   result = SSD1306I2C(i2c: i2c, lcdAdd: lcdAdd, fbBuff: bufInit, fbWidth: width, fbHeight: height,
                       pages: pagesInit, fbRotation: uint8(rotation and 0x03), fbStride: width,
                       fbOffset: 1, externalVcc: externalVcc)
+  result.pageBuf = newSeq[byte](width+1)
+  result.pageBuf[0] = 0x40
   result.initDisplay()
 
 proc initDisplay(self: SSD1306I2C) =
   self.loadCharsFb()
   self.writeCmds([setDisp or 0x00,          # display off
-                  setMemAddr, 0x00,         # horizontal addressing
+                  setMemAddr, 0x02,         # page addressing (supported by every chip)
                   setDispStartLine or 0x00,
                   setSegRemap or 0x01,      # column 127 mapped to SEG0
                   setMuxRatio, self.fbHeight-1,
@@ -156,10 +157,6 @@ proc writeCmds(self: SSD1306I2C; cmds: openArray[int]) =
     buf[i+1] = uint8(cmd and 0xFF)
   discard writeBlocking(self.i2c, self.lcdAdd.I2cAddress, buf[0].addr, csize_t(cmds.len+1), false)
 
-proc writeData(self: SSD1306I2C) =
-  discard writeBlocking(self.i2c, self.lcdAdd.I2cAddress, self.fbBuff[0].addr,
-                        csize_t(self.fbBuff.len()), false)
-
 # ======================= display commands =======================
 
 proc powerOff*(self: SSD1306I2C) =
@@ -180,13 +177,14 @@ proc invert*(self: SSD1306I2C; invert: uint8) =
 
 proc show*(self: SSD1306I2C) =
   ## Send the buffer to the display: what has been drawn becomes visible.
-  var xZero = 0
-  var xOne = self.fbWidth-1
-  if self.fbWidth == 64:  # 64x48 panels start at column 32
-    xZero += 32
-    xOne += 32
-  self.writeCmds([setColAddr, xZero, xOne, setPageAddr, 0, self.pages-1])
-  self.writeData()
+  # one page at a time ("go to page p, column c", then the data): this works on every
+  # SSD1306 and clone, also on chips without horizontal addressing (some 0.91" modules)
+  let colStart = if self.fbWidth == 64: 32 else: 0  # 64x48 panels start at column 32
+  for p in 0 ..< self.pages:
+    self.writeCmds([setPageStart or p, colStart and 0x0F, 0x10 or (colStart shr 4)])
+    copyMem(self.pageBuf[1].addr, self.fbBuff[self.fbOffset + p*self.fbStride].addr, self.fbWidth)
+    discard writeBlocking(self.i2c, self.lcdAdd.I2cAddress, self.pageBuf[0].addr,
+                          csize_t(self.pageBuf.len), false)
 
 # ======================= drawing (see frameBuffer.nim) =======================
 
