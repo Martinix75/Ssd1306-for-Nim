@@ -1,10 +1,10 @@
 # SSD1306 OLED driver for Raspberry Pi Pico, written in Nim
 
-A pure-Nim driver for the small monochrome **SSD1306 OLED displays** (0.96" 128x64, 0.91" 128x32, 0.66" 64x48 …), and for the bigger **SSD1309** ones (2.42" 128x64), connected via **I2C** to a Raspberry Pi Pico / Pico 2 (RP2040, RP2350), built on [picostdlib](https://github.com/Martinix75/picostdlib).
+A pure-Nim driver for the small monochrome **SSD1306 OLED displays** (0.96" 128x64, 0.91" 128x32, 0.66" 64x48 …) connected via **I2C** to a Raspberry Pi Pico / Pico 2 (RP2040, RP2350), built on [picostdlib](https://github.com/Martinix75/picostdlib).
 
 ![shapes](docs/shapes.png)
 
-**Version 1.0.0**: tested on RP2040 with an SSD1306 128x64 I2C module, Nim 2.2.x, picostdlib 0.4.x.
+**Version 1.0.1** (driver; the other modules are 1.0.0): tested on RP2040 with SSD1306 128x64 and 128x32 I2C modules, Nim 2.2.x, picostdlib 0.4.x.
 
 ## Features
 
@@ -236,7 +236,7 @@ These procedures **call `show()` themselves**. The moving ones erase the text by
 
 ### Version constants
 
-`ssd1306Ver`, `frameBufferVer`, `utilSsd1306Ver` (all `"1.0.0"`).
+`ssd1306Ver` (`"1.0.1"`), `frameBufferVer`, `utilSsd1306Ver` (`"1.0.0"`).
 
 ## 7. Text, fonts and your own characters
 
@@ -502,7 +502,7 @@ while true:
   x = (x + 2) mod d.width
 ```
 
-- **Drawing in RAM is fast.** The slow part is `show()`, which sends 1025 bytes over I2C: **about 23-25 ms at 400 kHz**, so at most about 40 frames per second. The demo prints the measured value ("average show()").
+- **Drawing in RAM is fast.** The slow part is `show()`, which sends the 1024 bytes of the buffer over I2C, one page at a time: **about 23-25 ms at 400 kHz**, so at most about 40 frames per second. The demo prints the measured value ("average show()").
 - Call `show()` **once per frame**, after drawing everything.
 - To move a single object on a fixed background, you can erase only that object (draw it again with color 0) instead of calling `clear()` and redrawing everything.
 - Many modules also work with the bus at 1 MHz (`i2c1.init(1_000_000)`). That is about 2.5 times faster, but it is **outside the SSD1306 datasheet** (400 kHz max), so test it with your module and short wires.
@@ -512,11 +512,8 @@ while true:
 | Display | `width`, `height` | Status |
 |---|---|---|
 | 0.96" 128x64 | 128, 64 | ✅ tested |
-| 2.42" 128x64 **SSD1309** | 128, 64 | ✅ tested (see the note below) |
-| 0.91" 128x32 | 128, 32 | supported (special settings in the init), not tested on hardware yet |
+| 0.91" 128x32 | 128, 32 | ✅ tested (from 1.0.1) |
 | 0.66" 64x48 | 64, 48 | supported (column offset 32 handled by `show()`), not tested on hardware yet |
-
-> **SSD1309 (2.42" modules)**: the SSD1309 is the "big brother" of the SSD1306, made for larger panels, and it understands the same commands. Use this driver with `width=128, height=64`. The SSD1309 has no internal charge pump: it simply ignores that command, because the module has its own voltage converter on board. Its glass has a wide black border around the lit area, so the drawings may *look* smaller than the display: draw `d.rect(0, 0, d.width, d.height, 1)` to see the real edges.
 
 > ⚠️ **1.3" modules are usually SH1106, not SSD1306**, even when they are sold as "SSD1306". They need a different driver. With this one the image looks shifted by 2 columns, with a stripe of noise on one side, or does not work at all.
 
@@ -527,6 +524,7 @@ Only I2C modules are supported. SPI modules (7 pins: CS, DC, RES …) are not.
 | Problem | Cause / solution |
 |---|---|
 | Nothing appears | Did you call `show()`? Check the wiring (SDA/SCL swapped?), the address (`0x3C` / `0x3D`, try an I2C bus scan) and that `i2c1.init(...)` and `setFunction(I2c)` are called **before** `newSsd1306I2C`. |
+| Only one line of random pixels (often on 0.91" modules), with version 1.0.0 | The chip does not support horizontal addressing: update to **1.0.1**, which writes page by page. |
 | Only the upper half works, or lines are doubled | Wrong `height`: a 128x32 display created as 128x64, or the other way round. |
 | Image shifted by 2 columns, noise on one side | It is an SH1106 (see [Supported displays](#10-supported-displays)). |
 | Everything is upside down or mirrored | Use `rotation=2`. For a sideways mounting, use 1 or 3. |
@@ -538,6 +536,10 @@ Only I2C modules are supported. SPI modules (7 pins: CS, DC, RES …) are not.
 | Slow animation | Call `show()` once per frame, not after every drawing call. Consider 1 MHz (section 9). |
 
 ## 12. Changelog
+
+### 1.0.1 (2026)
+
+- **Fixed**: on some modules (seen on a 0.91" 128x32) the display showed only one line of random pixels. The chip of those modules does not support the horizontal addressing mode used by `show()`. Now `show()` writes **one page at a time** in page addressing mode, which every SSD1306 and clone supports. It costs about 1 ms more per `show()`. Only `ssd1306.nim` changes.
 
 ### 1.0.0 (2026)
 
